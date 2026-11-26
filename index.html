@@ -538,8 +538,9 @@ input[type=range]{width:100%;accent-color:var(--accent)}
 <div id="toasts"></div>
 <script>
 {
-const APP_VERSION = "0.14.5";
+const APP_VERSION = "0.14.6";
 const CHANGELOG = [
+  "0.14.6 list items can carry a link: a ↗ button opens it (added for the Reference links list)",
   "0.14.5 icon picker has every emoji now, about 1,900 (rock, pick, screwdriver, saw and the rest), each with search words. Best matches show first, and newer emojis also show on older Windows",
   "0.14.4 a ticked wishlist item shrinks to just its title (price, dates and details hide) and the price bot stops searching for it; untick it to bring everything back",
   "0.14.3 events get an All day switch in the event form (no start or end time, shows in the all-day row)",
@@ -1261,7 +1262,7 @@ $("#view").addEventListener("keydown", e => {
 
 V.lists = () => { const all = lists(), act = all.filter(l => !l.completed), fin = all.filter(l => l.completed);
   return `${topbar("Lists", `${act.length} lists`)}<div class="grid">${act.map(listCard).join("")}<div class="card sq add" style="--i:${act.length}" data-act="newlist">${I.plus}New list</div></div>${doneSec("lists", fin.length, `<div class="grid">${fin.map(listCard).join("")}</div>`)}`; };
-const itemRow = it => `<div class="item${it.done ? " done" : ""}" data-item="${it.id}"><span class="grip">${I.grip}</span><button class="chk" role="checkbox" aria-checked="${!!it.done}" data-act="tick">${I.check}</button><div class="txt ren" contenteditable="true" spellcheck="false" data-act="text">${esc(it.text)}</div>${it.due ? dueInput("idue", it.due, it.done) : ""}<span class="fill"></span>${it.due ? "" : `<button class="sb" data-act="idueadd" title="Add a due date">📅</button>`}<button class="sb" data-act="inoteadd" title="Note">${I.note}</button><button class="x" data-act="delItem" title="Remove">${I.x}</button>${it.note != null ? `<div class="inote" contenteditable="true" data-act="inote">${esc(it.note)}</div>` : ""}</div>`;
+const itemRow = it => `<div class="item${it.done ? " done" : ""}" data-item="${it.id}"><span class="grip">${I.grip}</span><button class="chk" role="checkbox" aria-checked="${!!it.done}" data-act="tick">${I.check}</button><div class="txt ren" contenteditable="true" spellcheck="false" data-act="text">${esc(it.text)}</div>${it.due ? dueInput("idue", it.due, it.done) : ""}<span class="fill"></span>${it.url ? `<a class="sb" href="${esc(it.url)}" target="_blank" rel="noopener" title="Open the link">↗</a>` : ""}${it.due ? "" : `<button class="sb" data-act="idueadd" title="Add a due date">📅</button>`}<button class="sb" data-act="inoteadd" title="Note">${I.note}</button><button class="x" data-act="delItem" title="Remove">${I.x}</button>${it.note != null ? `<div class="inote" contenteditable="true" data-act="inote">${esc(it.note)}</div>` : ""}</div>`;
 V.list = id => {
   const l = get("list:" + id); if (!l) return `<div class="empty">List not found. <a href="#dash">Back home</a></div>`;
   const { t, d } = listStats(l);
