@@ -14,7 +14,7 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Sora:wght@600;700;800&family=Noto+Color+Emoji&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Sora:wght@600;700;800&family=Noto+Color+Emoji&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <style>
 /* ---------- design tokens ---------- */
 :root{
@@ -507,6 +507,7 @@ input[type=range]{width:100%;accent-color:var(--accent)}
 .wish{cursor:grab}.wish .offers{cursor:default}.wish.dragging{background:var(--card);box-shadow:var(--shadow-lg);z-index:3;transition:none;border-radius:12px}
 .wish .name.ren{margin-left:-6px}.sub .st.ren:hover::after{right:4px}
 .subadd{display:flex;gap:6px;margin-top:4px}.subadd .in{padding:6px 10px;font-size:13px}
+@media (pointer:coarse){input,select,textarea,.in,.subadd .in,.sdue,[contenteditable]{font-size:16px}}   /* under 16px iOS zooms in on focus */
 .wk{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px}
 .wkd{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:8px;min-height:120px;display:flex;flex-direction:column;gap:5px;cursor:pointer;transition:border-color .2s,transform .2s var(--spring)}
 .wkd:hover{border-color:var(--accent);transform:translateY(-2px)}
@@ -538,8 +539,9 @@ input[type=range]{width:100%;accent-color:var(--accent)}
 <div id="toasts"></div>
 <script>
 {
-const APP_VERSION = "0.14.6";
+const APP_VERSION = "0.14.7";
 const CHANGELOG = [
+  "0.14.7 faster on the phone: typing saves in batches, the photo backdrop is read once, fonts no longer hold up opening, no zoom when tapping a text box. Sync: edits made during an upload are no longer marked synced by mistake, failed uploads back off instead of retrying 3 times a second, Reconnect keeps offline edits, and the Update ready message comes back if you missed it",
   "0.14.6 list items can carry a link: a ↗ button opens it (added for the Reference links list)",
   "0.14.5 icon picker has every emoji now, about 1,900 (rock, pick, screwdriver, saw and the rest), each with search words. Best matches show first, and newer emojis also show on older Windows",
   "0.14.4 a ticked wishlist item shrinks to just its title (price, dates and details hide) and the price bot stops searching for it; untick it to bring everything back",
@@ -605,7 +607,9 @@ const money = n => n == null || n === "" ? "—" : "$" + Number(n).toFixed(2);
 const daysUntil = s => Math.round((parseYmd(s) - parseYmd(today())) / 864e5);
 const relDay = s => { const n = daysUntil(s); return n === 0 ? "today" : n === 1 ? "tomorrow" : n === -1 ? "yesterday" : n < 0 ? `${-n} days late` : n < 14 ? `in ${n} days` : fmtDate(s, { month: "short", day: "numeric" }); };
 const lsGet = (k, d) => { try { const v = localStorage.getItem("hub:" + k); return v == null ? d : JSON.parse(v); } catch { return d; } };
-const lsSet = (k, v) => { try { localStorage.setItem("hub:" + k, JSON.stringify(v)); } catch {} };
+const lsSet = (k, v) => { if (k === "bgimg") _bgimg = undefined; try { localStorage.setItem("hub:" + k, JSON.stringify(v)); } catch {} };
+// The photo backdrop is a multi-MB data URL: parse it once, not on every render.
+let _bgimg; const bgimg = () => _bgimg === undefined ? (_bgimg = lsGet("bgimg", null)) : _bgimg;
 const I = {   /* icons */
   chef: '<svg class="ic" viewBox="0 0 24 24"><path d="M7 14h10v5a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1z"/><path d="M7 14a4 4 0 1 1 2.6-7A4 4 0 0 1 17 8a3.5 3.5 0 0 1 0 6"/></svg>',
   grid: '<svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>',
@@ -696,7 +700,10 @@ function collapse(el, done) {   // animate a row out, then run done()
    price:<wishId> (written by the price bot), settings:pricebot, meta:pricebot.
    Deleted docs keep a tombstone {deleted:true} so other devices drop them too. */
 const DB = { docs: lsGet("docs", {}), pending: new Set(lsGet("pending", [])), cursor: lsGet("cursor", null), base: lsGet("base", {}) };
-const persist = () => { lsSet("docs", DB.docs); lsSet("pending", [...DB.pending]); lsSet("cursor", DB.cursor); lsSet("base", DB.base); };
+const persistNow = () => { clearTimeout(persistT); persistT = null; if (DB.wiped) return; lsSet("docs", DB.docs); lsSet("pending", [...DB.pending]); lsSet("cursor", DB.cursor); lsSet("base", DB.base); };
+// Writing the whole store on every keystroke made typing laggy on the phone: batch it, and flush when the app is hidden or closed.
+let persistT = null; const persist = () => { if (!persistT) persistT = setTimeout(persistNow, 400); };
+addEventListener("pagehide", persistNow); document.addEventListener("visibilitychange", () => { if (document.hidden) persistNow(); });
 /* Three-way merge so two devices editing the same record keep both edits.
    base = what both sides last agreed on (the server copy), local = our pending version, remote = what just arrived. */
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -761,19 +768,20 @@ async function supa(path, opt = {}) {
   if (!r.ok) { let t = ""; try { t = (await r.json()).message || ""; } catch {} throw new Error(`${r.status} ${t}`.trim()); }
   return r;
 }
-let pushTimer = null, pushing = false, pulling = false;
-function schedulePush() { if (!SYNC.cfg) return; clearTimeout(pushTimer); pushTimer = setTimeout(push, 300); }
+let pushTimer = null, pushing = false, pulling = false, pushFails = 0;
+function schedulePush(ms = 300) { if (!SYNC.cfg) return; clearTimeout(pushTimer); pushTimer = setTimeout(push, ms); }
 async function push() {
   if (!SYNC.cfg || pushing || !DB.pending.size || !navigator.onLine) return;
   pushing = true; const ids = [...DB.pending];
   try {
-    const rows = ids.map(id => ({ id, data: DB.docs[id].data }));
+    const rows = ids.map(id => ({ id, data: DB.docs[id].data })), sent = rows.map(r => JSON.stringify(r.data));
     if (isSupa(SYNC.cfg)) await supa("hub_docs?on_conflict=id", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify(rows) });
     else for (let i = 0; i < rows.length; i += 400) await api("POST", "", rows.slice(i, i + 400));
-    ids.forEach(id => { DB.pending.delete(id); DB.base[id] = JSON.parse(JSON.stringify(DB.docs[id].data)); }); persist();
-    if (SYNC.state !== "ok") setSync("ok", "Synced");
-  } catch (e) { setSync("bad", "Upload failed: " + e.message); }
-  pushing = false; if (DB.pending.size) schedulePush();
+    // An edit made while the upload was in flight stays pending, or it would be marked synced without being sent.
+    ids.forEach((id, i) => { DB.base[id] = JSON.parse(sent[i]); if (JSON.stringify(DB.docs[id].data) === sent[i]) DB.pending.delete(id); }); persist();
+    pushFails = 0; if (SYNC.state !== "ok") setSync("ok", "Synced");
+  } catch (e) { pushFails++; setSync("bad", "Upload failed: " + e.message); }
+  pushing = false; if (DB.pending.size) schedulePush(pushFails ? Math.min(60000, 1000 * 2 ** pushFails) : 300);
 }
 async function pull(full = false) {
   if (!SYNC.cfg || pulling || !navigator.onLine) return null;
@@ -801,13 +809,15 @@ async function pull(full = false) {
     }
     persist(); SYNC.lastPull = new Date(); if (prefsChanged) applyTheme(); seedPrefs();
     setSync("ok", "Synced " + SYNC.lastPull.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
-    if (changed && !document.querySelector(".dragging") && !document.activeElement?.isContentEditable && !document.activeElement?.closest?.(".rcp")) render();
+    if (changed && !document.querySelector(".dragging") && !document.activeElement?.isContentEditable && !document.activeElement?.matches?.("input,textarea,select") && !document.activeElement?.closest?.(".rcp")) render();
   } catch (e) { setSync("bad", "Sync failed: " + e.message); }
   pulling = false; return seen;
 }
 async function connect(cfg) {
+  const moved = baseUrl(SYNC.cfg || {}) !== baseUrl(cfg);
   SYNC.cfg = cfg; lsSet("sync", cfg); setSync("busy", "Connecting…");
-  DB.pending.clear(); DB.cursor = null;
+  if (moved) DB.pending.clear();   // a reconnect to the same server keeps unsynced offline edits (they merge)
+  DB.cursor = null;
   const seen = await pull(true);
   if (seen === null || SYNC.state === "bad") return false;
   for (const id of Object.keys(DB.docs)) if (!seen.has(id)) DB.pending.add(id);
@@ -819,8 +829,9 @@ function startSyncLoop() {
   const tick = () => { if (!SYNC.cfg) return; push(); pull(); };
   const arm = () => { clearInterval(SYNC.timer); SYNC.timer = setInterval(tick, document.hidden ? 30000 : 5000); };
   arm();
+  if (SYNC.loop) return; SYNC.loop = true;   // connect() calls this again: don't stack listeners
   document.addEventListener("visibilitychange", () => { arm(); if (!document.hidden) tick(); });
-  addEventListener("focus", tick); addEventListener("online", tick);
+  addEventListener("online", tick);
 }
 
 /* ---------- progress ring ---------- */
@@ -974,7 +985,7 @@ const SIDE_ART = a => `<svg viewBox="0 0 240 120" xmlns="http://www.w3.org/2000/
 function applyBackdrop() {
   const p = PREF(), kind = p.backdrop || "dots", a = (ACCENTS[p.accent] || ACCENTS.indigo)[0], b = document.body, ph = $("#bgphoto");
   ["backgroundImage", "backgroundSize", "backgroundRepeat", "backgroundPosition", "backgroundAttachment"].forEach(k => b.style[k] = "");
-  const photo = lsGet("bgimg", null);
+  const photo = bgimg();
   if (kind === "photo" && photo) { b.classList.add("photo"); ph.hidden = false; ph.style.backgroundImage = `url(${photo})`; ph.style.opacity = (p.bgIntensity ?? 60) / 100; ph.classList.toggle("blur", !!p.bgBlur); }
   else { b.classList.remove("photo"); ph.hidden = true; const d = BACKDROPS[kind] || BACKDROPS.dots; Object.assign(b.style, d.css(a)); }
   const art = $("#sideArt"); if (art) art.innerHTML = p.sideArt === false ? "" : SIDE_ART(a);
@@ -1118,7 +1129,7 @@ function trainingCard() {
 
 /* ---------- views ---------- */
 const SYNCED_PREFS = ["accent", "backdrop", "bgIntensity", "bgBlur", "sideArt", "name", "appName", "tileOrder", "swapCols", "theme"];
-const PREF = () => { const l = lsGet("pref", {}), s = get("settings:prefs") || {}, p = { ...l, ...s }, img = lsGet("bgimg", null); if (l.backdrop === "photo" && img) p.backdrop = "photo"; else if (p.backdrop === "photo" && !img) p.backdrop = "dots"; return p; };
+const PREF = () => { const l = lsGet("pref", {}), s = get("settings:prefs") || {}, p = { ...l, ...s }, img = bgimg(); if (l.backdrop === "photo" && img) p.backdrop = "photo"; else if (p.backdrop === "photo" && !img) p.backdrop = "dots"; return p; };
 function setPref(o) {
   lsSet("pref", { ...lsGet("pref", {}), ...o });
   const sy = {}; for (const k of SYNCED_PREFS) if (k in o && !(k === "backdrop" && o[k] === "photo")) sy[k] = o[k];
@@ -1155,7 +1166,7 @@ V.dash = () => {
   const h = new Date().getHours(), greet = h < 5 ? "Still up" : h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
   const tot = ls.reduce((a, l) => a + l.items.length, 0), done = ls.reduce((a, l) => a + l.items.filter(i => i.done).length, 0);
   const tod = occurrences(today(), today()), up = occurrences(addDays(today(), 1), addDays(today(), 7)).slice(0, 5);
-  const cover = PREF().heroCover && lsGet("bgimg", null);
+  const cover = PREF().heroCover && bgimg();
   const hero = `<div class="hero${cover ? " cover" : ""}"${cover ? ` style="background-image:url(${cover})"` : ""}>${cover ? '<div class="coverlay"></div>' : ""}<div class="sp" style="min-width:0"><div class="row"><div class="greet">${greet}${name ? ", " + esc(name) : ""} ${seasonEmoji()}</div><span class="sp"></span><button class="btn ghost icon phone-only" data-go="#settings" style="color:#fff" title="Settings">${I.cog}</button></div><div class="date">${new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</div>${weekSummary()}
     <div class="stat"><div><b>${tod.length}</b>today</div><div><b>${tot - done}</b>open tasks</div><div><b>${w.length - wd}</b>to buy</div></div></div>${ring(done, tot, 84, "lg")}</div>`;
   const w0 = weekStart(today()), wdays = [...Array(7)].map((_, i) => addDays(w0, i)), wocc = occurrences(w0, addDays(w0, 6));
@@ -1608,7 +1619,7 @@ V.settings = () => {
     <label class="field">App name (sidebar + browser tab)</label><input class="in" id="pApp" value="${esc(p.appName || "")}" placeholder="Hub">
     <div class="row" style="margin-top:12px"><button class="btn primary" data-act="savePref">Save</button></div></div>
   <div class="card"><h3>Backdrop</h3><p class="small muted" style="margin:2px 0 10px">Drawn scenes follow your accent color and theme. Or use a photo of your own (kept on this device, resized to fit).</p>
-    <div class="bdgrid">${Object.entries(BACKDROPS).map(([k, v]) => `<div class="bd${(p.backdrop || "dots") === k ? " on" : ""}" data-bd="${k}"><span>${v.name}</span></div>`).join("")}<div class="bd${p.backdrop === "photo" ? " on" : ""}" data-bd="photo"><span>${lsGet("bgimg", null) ? "Your photo" : "Upload photo…"}</span></div></div>
+    <div class="bdgrid">${Object.entries(BACKDROPS).map(([k, v]) => `<div class="bd${(p.backdrop || "dots") === k ? " on" : ""}" data-bd="${k}"><span>${v.name}</span></div>`).join("")}<div class="bd${p.backdrop === "photo" ? " on" : ""}" data-bd="photo"><span>${bgimg() ? "Your photo" : "Upload photo…"}</span></div></div>
     <div id="photoOpts" style="display:${p.backdrop === "photo" ? "block" : "none"}"><label class="field">Photo intensity</label><input type="range" id="bgInt" min="10" max="100" value="${p.bgIntensity ?? 60}">
       <div class="row wrap" style="margin-top:8px"><label class="row small"><input type="checkbox" id="bgBlur" ${p.bgBlur ? "checked" : ""}> Blur it</label><label class="row small"><input type="checkbox" id="heroCover" ${p.heroCover ? "checked" : ""}> Also use it on the greeting card</label><span class="sp"></span><button class="btn ghost" data-act="photoPick">Change photo</button><button class="btn ghost danger" data-act="photoRemove">Remove</button></div></div>
     <label class="row small" style="margin-top:12px"><input type="checkbox" id="sideArt" ${p.sideArt === false ? "" : "checked"}> Ridge drawing in the sidebar</label>
@@ -1670,7 +1681,7 @@ function render() {
   if (lastView !== name + "/" + arg) { if (lastView && lastView.split("/")[0] !== name) $(".content").scrollTop = 0; main.classList.remove("view"); main.offsetHeight; main.classList.add("view"); }
   lastView = name + "/" + arg;
   if (keepAdd != null) { const i = $(".addrow input.in", main); if (i) { i.value = keepAdd; i.focus(); } }
-  if (name === "settings") { const a = (ACCENTS[PREF().accent] || ACCENTS.indigo)[0]; $$("[data-bd]", main).forEach(el => { const k = el.dataset.bd; if (k === "photo") { const img = lsGet("bgimg", null); if (img) el.style.backgroundImage = `url(${img})`; } else { const c = BACKDROPS[k].css(a); Object.assign(el.style, c); if (c.backgroundAttachment) el.style.backgroundAttachment = "scroll"; } }); }
+  if (name === "settings") { const a = (ACCENTS[PREF().accent] || ACCENTS.indigo)[0]; $$("[data-bd]", main).forEach(el => { const k = el.dataset.bd; if (k === "photo") { const img = bgimg(); if (img) el.style.backgroundImage = `url(${img})`; } else { const c = BACKDROPS[k].css(a); Object.assign(el.style, c); if (c.backgroundAttachment) el.style.backgroundAttachment = "scroll"; } }); }
   animateRings(main); requestAnimationFrame(() => $$(".bar i[data-w],.gbar i[data-w]", main).forEach(i => i.style.width = i.dataset.w + "%"));
   if (name === "goals") initGoalDrag();
   if (name === "recipe") $$(".rcp textarea", main).forEach(rGrow);
@@ -1792,9 +1803,9 @@ document.addEventListener("click", async e => {
   if (act === "savePb") { put("settings:pricebot", { tax_pct: Number($("#pbTax").value) || 0, recheck_minutes: Math.max(15, Number($("#pbMin").value) || 1440), monthly_budget: Math.min(250, Math.max(1, Number($("#pbBudget").value) || 250)), max_per_run: Math.max(1, Number($("#pbPerRun").value) || 3), stores: $("#pbStores").value.split("\n").map(s => s.trim()).filter(Boolean) }); toast("Saved"); return; }
   if (act === "savePref") { setPref({ name: $("#pName").value.trim(), appName: $("#pApp").value.trim() }); applyTheme(); toast("Saved"); return; }
   const bd = e.target.closest("[data-bd]");
-  if (bd) { const k = bd.dataset.bd; if (k === "photo" && !lsGet("bgimg", null)) { pickPhoto(); return; } setPref({ backdrop: k }); applyTheme(); $$("[data-bd]").forEach(x => x.classList.toggle("on", x === bd)); $("#photoOpts").style.display = k === "photo" ? "block" : "none"; return; }
+  if (bd) { const k = bd.dataset.bd; if (k === "photo" && !bgimg()) { pickPhoto(); return; } setPref({ backdrop: k }); applyTheme(); $$("[data-bd]").forEach(x => x.classList.toggle("on", x === bd)); $("#photoOpts").style.display = k === "photo" ? "block" : "none"; return; }
   if (act === "photoPick") { pickPhoto(); return; }
-  if (act === "photoRemove") { try { localStorage.removeItem("hub:bgimg"); } catch {} setPref({ backdrop: "dots", heroCover: false }); applyTheme(); render(); return; }
+  if (act === "photoRemove") { try { localStorage.removeItem("hub:bgimg"); } catch {} _bgimg = undefined; setPref({ backdrop: "dots", heroCover: false }); applyTheme(); render(); return; }
   if (act === "saveV6") { setPref({ v6secret: $("#v6Secret").value.trim(), v6url: $("#v6Url").value.trim(), v6sbUrl: $("#v6SbUrl").value.trim().replace(/\/+$/, ""), v6sbKey: $("#v6SbKey").value.trim() }); toast("Saved, fetching…"); fetchV6().then(() => { render(); toast(V6.data ? "V6 connected ✓" : "No summary found yet" + (V6.err ? ": " + V6.err : ""), 4000); }); return; }
   if (act === "bakNow") { snapshot("manual"); render(); toast("Backed up"); return; }
   if (act === "bakRestore") { const b = lsGet("bak", [])[+t.dataset.i]; if (!b) return; if (await ask("Restore this backup?", "Replaces the data on this device with the backup and syncs it up. The current data is backed up first.", "Restore")) { snapshot("before restore"); DB.docs = b.docs; Object.keys(DB.docs).forEach(id => DB.pending.add(id)); persist(); schedulePush(); render(); toast("Restored"); } return; }
@@ -1829,7 +1840,7 @@ document.addEventListener("click", async e => {
   if (act === "theme") { setTheme(t.dataset.v); applyTheme(); render(); return; }
   if (act === "export") { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify({ version: APP_VERSION, docs: DB.docs }, null, 1)], { type: "application/json" })); a.download = "hub-" + today() + ".json"; a.click(); return; }
   if (act === "import") { const i = document.createElement("input"); i.type = "file"; i.accept = ".json"; i.onchange = async () => { try { const j = JSON.parse(await i.files[0].text()); let n = 0; for (const [id, d] of Object.entries(j.docs || {})) { put(id, d.data, { quiet: true }); n++; } render(); toast("Imported " + n + " records"); } catch (err) { toast("Import failed: " + err.message); } }; i.click(); return; }
-  if (act === "wipe") { if (await ask("Wipe this device?", "Removes all Hub data from this browser. Synced data stays on the server.", "Wipe")) { localStorage.clear(); location.reload(); } return; }
+  if (act === "wipe") { if (await ask("Wipe this device?", "Removes all Hub data from this browser. Synced data stays on the server.", "Wipe")) { DB.wiped = true; localStorage.clear(); location.reload(); } return; }
   const acc = e.target.closest("[data-accent]"); if (acc) { setPref({ accent: acc.dataset.accent }); applyTheme(); $$("[data-accent]").forEach(x => x.classList.toggle("on", x === acc)); return; }
   if (act) return;
   const tc = e.target.closest("#trainCard"); if (tc && !e.target.closest("a")) { open(tc.dataset.href, "_blank", "noopener"); return; }
@@ -2000,7 +2011,7 @@ if (!SYNC.cfg) ensurePresets();
 render(); checkReminders(); fetchV6();
 setInterval(() => { if (!document.hidden) fetchV6(); }, 60000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) fetchV6(); });
-if (SYNC.cfg) { setSync("busy", "Connecting…"); pull().then(() => { ensurePresets(); return push(); }).then(startSyncLoop); }
+if (SYNC.cfg) { setSync("busy", "Connecting…"); pull().then(seen => { if (seen && SYNC.state !== "bad") ensurePresets(); return push(); }).then(startSyncLoop); }
 if ("serviceWorker" in navigator && location.protocol === "https:") {
   navigator.serviceWorker.register("sw.js").catch(() => {});
   // The app opens from the saved copy; the worker checks GitHub in the background and says when a

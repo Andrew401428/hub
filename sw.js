@@ -18,7 +18,8 @@ async function refresh(req, key) {
   if (key === "./index.html") {
     const old = await c.match(key), oldV = old ? verOf(await old.clone().text()) : null, newV = verOf(await r.clone().text());
     await c.put(key, r.clone());
-    if (oldV && newV && oldV !== newV) (await self.clients.matchAll({ type: "window" })).forEach(w => w.postMessage({ type: "hub-update", v: newV }));
+    // Always tell the pages: each one ignores its own version, so a missed or dismissed toast comes back on the next check.
+    if (newV) (await self.clients.matchAll({ type: "window" })).forEach(w => w.postMessage({ type: "hub-update", v: newV }));
   } else await c.put(req, r.clone());
   return r;
 }
